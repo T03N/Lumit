@@ -625,6 +625,42 @@ fn a_clip_under_accumulation_mb_is_planned_at_every_shutter_moment() {
         "the shot before a cut is in the samples of the frame after it"
     );
     assert_eq!(picks(&ended, next), None);
+    ended.layers[1] = grid.clone();
+    ended.layers[2].out_point = CompTime(Rational::new(51, 50).unwrap());
+    assert_eq!(
+        picks(&ended, next),
+        Some((60, Vec::new())),
+        "the held frame still shows the shot that has just ended"
+    );
+
+    let mut scene = comp.clone();
+    scene.id = Uuid::now_v7();
+    scene.layers = vec![comp.layers[2].clone()];
+    let mut outer = comp.clone();
+    outer.id = Uuid::now_v7();
+    outer.layers = vec![
+        grid,
+        comp.layers[1].clone(),
+        layer(LayerKind::Precomp { comp: scene.id }),
+    ];
+    let mut within = doc.clone();
+    within.items.push(ProjectItem::Composition(scene.into()));
+    let read = |t: f64| {
+        let jobs = plan_comp_frame(&within, &outer, t, Quality::default(), &probes);
+        let of = |s: &crate::decode::ShutterSample| (s.offset, s.source_frame);
+        jobs[0].shutter.iter().map(of).collect::<Vec<_>>()
+    };
+    let (on, off) = (read(1.0), read(next));
+    assert_eq!(on.len(), 4);
+    assert_eq!(
+        off.len(),
+        4,
+        "a held frame blurs as the frame it holds does"
+    );
+    for (a, b) in on.iter().zip(&off) {
+        assert_eq!(a.1, b.1);
+        assert!((a.0 - 1.0 - b.0).abs() < 1e-6, "filed from the playhead");
+    }
 
     let flow = lumit_core::retime::FlowParams {
         smoothness: 0.25,

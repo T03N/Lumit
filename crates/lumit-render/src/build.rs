@@ -3111,6 +3111,7 @@ fn comp_walk(
                     ),
                     _ => continue,
                 };
+                let wipes = apart.is_some_and(|(effect, ..)| effect.is_some());
                 let (mut source, natural) = match (under, top) {
                     (None, None) => continue,
                     // One picture: it is the layer's source as it stands, and
@@ -3144,7 +3145,7 @@ fn comp_walk(
                                 crate::overlap::own_neighbours(doc, layer, clip, t_comp, dt);
                             d.flow_below = offsets
                                 .into_iter()
-                                .filter(|_| !with.rebuild)
+                                .filter(|_| !with.rebuild && !wipes)
                                 .filter_map(|(o, measure)| {
                                     let at = t_comp + f64::from(o) * dt;
                                     let lt = lumit_core::time::layer_time(at, layer.start_offset.0);
@@ -4536,9 +4537,8 @@ fn below_draws_cloned(
     sampled: bool,
 ) -> (Vec<CompLayerDraw>, Option<lumit_core::model::CameraPose>) {
     // A below-only view of the comp: the same size, background, frame rate,
-    // markers and camera, the layers beneath the adjustment, and the cameras,
-    // lights and nulls above it, which draw nothing but say how the rest is seen
-    // and lit. `frame_t` is the true playhead, so an effect
+    // markers and camera, the layers beneath the adjustment, and those above it
+    // hidden, so a parent or a matte is still found. `frame_t` is the true playhead, so an effect
     // in the below-stack flagged sample_temporally == false holds at the frame
     // time instead of the sample time `tau` (docs/impl/temporal-rerender.md §5).
     let mut below_comp = comp.clone();
@@ -4585,18 +4585,16 @@ fn seeing_above(
     below: &[lumit_core::model::Layer],
 ) -> Vec<lumit_core::model::Layer> {
     use lumit_core::model::LayerKind;
-    let seeing = |l: &&lumit_core::model::Layer| {
-        matches!(
+    let under: std::collections::HashSet<_> = below.iter().map(|l| l.id).collect();
+    let above = comp.layers.iter().filter(|l| !under.contains(&l.id));
+    let hidden = above.cloned().map(|mut l| {
+        l.switches.visible &= matches!(
             l.kind,
             LayerKind::Camera { .. } | LayerKind::Light { .. } | LayerKind::Null
-        ) && !below.iter().any(|b| b.id == l.id)
-    };
-    comp.layers
-        .iter()
-        .filter(seeing)
-        .chain(below)
-        .cloned()
-        .collect()
+        );
+        l
+    });
+    hidden.chain(below.iter().cloned()).collect()
 }
 
 /// The held below-stack for a temporal adjustment (Posterize Time everything-

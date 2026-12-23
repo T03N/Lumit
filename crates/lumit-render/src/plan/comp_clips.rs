@@ -48,7 +48,10 @@ pub(super) fn plan(
             .map(|at| clip.nested_time(nested, at))
             .collect()
     };
-    let nested_moments = nested_times(&mut moments.iter().copied());
+    let mut nested_moments = nested_times(&mut moments.iter().copied());
+    if sample_t != t {
+        nested_moments.retain(|at| *at != st);
+    }
     let clocks = lumit_core::group::retime::GroupClocks::new(comp);
     let mut mixed = ctx.between.iter().map(|&tau| clocks.local_time(layer, tau));
     let between = nested_times(&mut mixed);
@@ -62,8 +65,11 @@ pub(super) fn plan(
         return;
     }
     visited.push(nested_id);
+    let filed_from = ctx.filed_from.unwrap_or(t);
     let ctx = &PlanContext {
         between: &between,
+        filed_from: (filed_from != sample_t)
+            .then(|| clip.nested_time(nested, clocks.local_time(layer, filed_from))),
         ..*ctx
     };
     collect_comp_jobs(ctx, nested, st, &nested_moments, jobs, visited, false);

@@ -102,14 +102,12 @@ pub fn stack_posterize(
 /// grid above dominates. Pure and deterministic, and shared by the preview
 /// decode planner and export so the two hold the identical frame.
 pub fn posterize_sample_times(comp: &Composition, clocks: &GroupClocks<'_>, t: f64) -> Vec<f64> {
+    let solo = crate::model::any_picture_solo(comp);
     let mut below_hold = t;
     let mut out = Vec::with_capacity(comp.layers.len());
     for layer in &comp.layers {
-        let held = posterize_held(clocks, layer, below_hold);
-        out.push(held);
-        if layer.is_adjustment() && adjusts(comp, clocks, layer, t) {
-            below_hold = held;
-        }
+        out.push(posterize_held(clocks, layer, below_hold));
+        below_hold = held_below(clocks, solo, layer, below_hold);
     }
     out
 }
@@ -120,11 +118,27 @@ fn posterize_held(clocks: &GroupClocks<'_>, layer: &Layer, t: f64) -> f64 {
         .map_or(t, |p| posterize_held_time(t, p.rate, p.phase))
 }
 
-fn adjusts(comp: &Composition, clocks: &GroupClocks<'_>, layer: &Layer, t: f64) -> bool {
+fn held_below(clocks: &GroupClocks<'_>, solo: bool, layer: &Layer, t: f64) -> f64 {
+    let live = layer.is_adjustment() && adjusts(clocks, solo, layer, t);
+    if live && accumulates(clocks, layer, t).is_empty() {
+        posterize_held(clocks, layer, t)
+    } else {
+        t
+    }
+}
+
+fn adjusts(clocks: &GroupClocks<'_>, solo: bool, layer: &Layer, t: f64) -> bool {
     layer.switches.visible
         && !layer.graph.out_unwired
         && clocks.in_span(layer, t)
-        && (layer.switches.solo || !crate::model::any_picture_solo(comp))
+        && (layer.switches.solo || !solo)
+}
+
+fn accumulates(clocks: &GroupClocks<'_>, layer: &Layer, t: f64) -> Vec<f64> {
+    let lt = clocks.local_time(layer, t);
+    stack_accumulation_mb(&layer.effects, layer.switches.fx, lt)
+        .map(|p| p.sample_offsets())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -384,34 +398,39 @@ pub fn accumulation_shutter(
         }
         into.sort_by(|a, b| a.0.total_cmp(&b.0));
     };
+    let solo = crate::model::any_picture_solo(comp);
     let mut below_hold = t;
     let mut above: Vec<(f64, f64)> = Vec::new();
     let mut out = Vec::with_capacity(comp.layers.len());
     for layer in &comp.layers {
-        let live = adjusts(comp, clocks, layer, t);
-        let own = |from: f64| -> Vec<(f64, f64)> {
-            let lt = clocks.local_time(layer, from);
-            live.then(|| stack_accumulation_mb(&layer.effects, layer.switches.fx, lt))
-                .flatten()
-                .map(|p| p.sample_offsets())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|off| (off, shutter_moment(comp, from, off)))
-                .collect()
+        let own = |from: f64, live: bool| -> Vec<(f64, f64)> {
+            let offsets = if live {
+                accumulates(clocks, layer, below_hold)
+            } else {
+                Vec::new()
+            };
+            let moment = |off| (off, shutter_moment(comp, from, off));
+            offsets.into_iter().map(moment).collect()
         };
-        let held = |(off, at): (f64, f64)| (off, posterize_held(clocks, layer, at));
-        let now = posterize_held(clocks, layer, below_hold);
-        if !layer.is_adjustment() {
-            let mut mine = above.iter().copied().map(held).collect();
-            merge(&mut mine, own(now));
+        let moments = above.iter().copied();
+        if layer.is_adjustment() {
+            out.push(above.clone());
+            above = moments
+                .map(|(off, at)| (off, held_below(clocks, solo, layer, at)))
+                .collect();
+            merge(
+                &mut above,
+                own(below_hold, adjusts(clocks, solo, layer, below_hold)),
+            );
+            below_hold = held_below(clocks, solo, layer, below_hold);
+        } else {
+            let mut mine = moments
+                .map(|(off, at)| (off, posterize_held(clocks, layer, at)))
+                .collect();
+            let now = posterize_held(clocks, layer, below_hold);
+            let live = layer.switches.visible && clocks.in_span(layer, below_hold);
+            merge(&mut mine, own(now, live));
             out.push(mine);
-            continue;
-        }
-        out.push(above.clone());
-        if live {
-            above = above.into_iter().map(held).collect();
-            merge(&mut above, own(below_hold));
-            below_hold = now;
         }
     }
     out

@@ -302,6 +302,7 @@ pub struct PlanContext<'a> {
     pub(crate) magnified: f32,
     pub(crate) chain: &'a [f32],
     pub(crate) between: &'a [f64],
+    pub(crate) filed_from: Option<f64>,
 }
 
 /// The neighbour frames a Precomp or adjustment layer's stack reads at layer
@@ -542,9 +543,10 @@ fn collect_graph_jobs(
                 // A Read plays its file at comp time, at every moment too.
                 let mut shutter = Vec::new();
                 let comp_dt = 1.0 / comp.frame_rate.fps().max(1.0);
+                let filed_from = ctx.filed_from.unwrap_or(t);
                 let read = moments.iter().map(|&tau| {
                     (
-                        moment_offset(tau, t, comp_dt),
+                        moment_offset(tau, filed_from, comp_dt),
                         tau,
                         moments::has(ctx.between, tau),
                     )
@@ -611,6 +613,7 @@ fn nested_graph_jobs(
     };
     let ctx = &PlanContext {
         between: &[],
+        filed_from: None,
         ..*ctx
     };
     visited.push(named);
@@ -673,6 +676,7 @@ pub(crate) fn planned(
         magnified: 1.0,
         chain: &[],
         between: &[],
+        filed_from: None,
     };
     let mut jobs = Vec::new();
     let mut visited = vec![comp.id];

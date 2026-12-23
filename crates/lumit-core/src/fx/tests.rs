@@ -388,12 +388,23 @@ fn posterize_sample_times_snap_covered_layers_to_the_grid() {
 
     let mut hidden = layer(LayerKind::Adjustment, vec![post.clone()]);
     hidden.switches.visible = false;
-    let mut early = layer(LayerKind::Adjustment, vec![post]);
+    let mut early = layer(LayerKind::Adjustment, vec![post.clone()]);
     early.out_point = secs(1, 4);
-    for off in [hidden, early] {
+    let both = vec![post.clone(), instantiate("accumulation_mb").unwrap()];
+    for off in [hidden, early, layer(LayerKind::Adjustment, both)] {
         let st = held_times(vec![off, footage(vec![])], 0.37);
         assert!((st[1] - 0.37).abs() < 1e-9);
     }
+
+    let mut coarse = post.clone();
+    for p in coarse.params.iter_mut().filter(|p| p.id == "rate") {
+        p.value = EffectValue::Float(Property::fixed(5.0));
+    }
+    let mut ending = layer(LayerKind::Adjustment, vec![coarse]);
+    ending.out_point = secs(7, 20);
+    let grid = layer(LayerKind::Adjustment, vec![post]);
+    let st = held_times(vec![grid, ending, footage(vec![])], 0.37);
+    assert!((st[2] - 0.2).abs() < 1e-9);
 }
 
 #[test]
@@ -515,6 +526,13 @@ fn accumulation_shutter_offsets_cover_the_layers_beneath() {
     );
     assert_eq!(got[0], offsets_of(4.0), "the carrier samples itself");
     assert!(got[1].is_empty(), "a plain carrier covers nothing beneath");
+
+    let mut soloed = footage();
+    soloed.switches.solo = true;
+    let mut source = footage();
+    source.effects = vec![mb(4.0)];
+    let got = shutter_offsets(vec![soloed, source], 0.5);
+    assert_eq!(got[1], offsets_of(4.0));
 }
 
 #[test]

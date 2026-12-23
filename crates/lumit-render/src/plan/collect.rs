@@ -42,6 +42,7 @@ pub(super) fn walk(
         && moments.is_empty()
         && comp.blending == lumit_core::model::blending::CompBlending::Linear
         && !comp.groups.iter().any(lumit_core::group::header_live);
+    let filed_from = ctx.filed_from.unwrap_or(t);
     let clocks = lumit_core::group::retime::GroupClocks::new(comp);
     let in_span = |l: &Layer| clocks.in_span(l, t);
     // Occlusion cull (docs/06 §1.1): the layers under a full-frame
@@ -170,11 +171,14 @@ pub(super) fn walk(
     // clone at a moment a stamp shows, or the next shot on the frame before a
     // cut, which is the neighbour a temporal effect above the two reads. It
     // is planned all the same, or that neighbour is drawn without it.
+    let posterized = lumit_core::fx::temporal::posterize_sample_times(comp, &clocks, t);
     let shutter_spans: Vec<bool> = comp
         .layers
         .iter()
-        .zip(&shutter_moments)
-        .map(|(l, moments)| moments.iter().any(|&(_, at)| clocks.in_span(l, at)))
+        .zip(shutter_moments.iter().zip(&posterized))
+        .map(|(l, (moments, &held))| {
+            clocks.in_span(l, held) || moments.iter().any(|&(_, at)| clocks.in_span(l, at))
+        })
         .collect();
     let moment_in_span = |idx: usize, l: &Layer| {
         layer_moments
@@ -199,6 +203,10 @@ pub(super) fn walk(
             continue;
         }
         // As the build draws it, so a layer a clip's effect reads is decoded.
+        let held = clocks.local_time(l, posterized[idx]);
+        let held = (posterized[idx] != t)
+            .then(|| lumit_core::sequence::transition::read_at(doc, l, held))
+            .flatten();
         let worn = lumit_core::sequence::transition::read_at(doc, l, clocks.local_time(l, t));
         let l = worn.as_ref().unwrap_or(l);
         if l.switches.visible
@@ -228,6 +236,12 @@ pub(super) fn walk(
             // exactly like matte sources: the referenced layer is usually
             // hidden (you don't want the depth map rendering), but its
             // pixels still feed the effect, or a model's material.
+            let read = held.iter().flat_map(|l| &l.effects);
+            for p in read.filter(|e| e.enabled).flat_map(|e| &e.params) {
+                if let lumit_core::model::EffectValue::Layer(Some(id)) = p.value {
+                    wanted.insert(id, Needed::Input);
+                }
+            }
             for e in lumit_core::model_material::and_effects(l).filter(|e| e.enabled) {
                 wanted.extend(read_by(e));
                 // **A Node graph effect** (docs/impl/node-graph-comp.md §2.4)
@@ -289,7 +303,6 @@ pub(super) fn walk(
     // the held re-render the draw builder performs, and one only a held
     // projection reads at the frame it holds. `sample_times[idx]` is the comp
     // time for `comp.layers[idx]`, `t` for every layer in an ordinary comp.
-    let posterized = lumit_core::fx::temporal::posterize_sample_times(comp, &clocks, t);
     let sample_times = lumit_core::model_material::with_held_frames(comp, posterized.clone(), t);
     for (idx, &at) in sample_times.iter().enumerate() {
         if at != posterized[idx] {
@@ -484,7 +497,7 @@ pub(super) fn walk(
                     } else {
                         whole
                     };
-                    (moment_filed(m, t, comp_dt), at, pick)
+                    (moment_filed(m, filed_from, comp_dt), at, pick)
                 };
                 let rebuilt = layer_moments[idx].iter().filter(|_| sample_times[idx] == t);
                 let mut moments: Vec<_> = shutter.chain(rebuilt.map(filed)).collect();
@@ -505,8 +518,14 @@ pub(super) fn walk(
                     } if drawn_now => [Some(outgoing), Some(incoming)],
                     _ => [None, None],
                 };
-                let own_of =
-                    |clip: &Clip| crate::overlap::own_neighbours(doc, seen, clip, t, comp_dt);
+                let wiped = apart[1].is_some_and(|clip| clip.drawn_transition().is_some());
+                let own_of = |clip: &Clip| {
+                    if wiped {
+                        Vec::new()
+                    } else {
+                        crate::overlap::own_neighbours(doc, seen, clip, t, comp_dt)
+                    }
+                };
                 let own_at = |clip: &Clip| {
                     let own = apart.into_iter().flatten().filter(|c| c.id == clip.id);
                     let own = own
@@ -540,6 +559,9 @@ pub(super) fn walk(
                             if let Some(n) = footage_job(clip, at, whole) {
                                 job.temporal.push((o, n.source_frame));
                             }
+                        }
+                        if wiped {
+                            return;
                         }
                         let stack = lumit_core::sequence::transition::stack_of(doc, seen, clip);
                         job.flow_neighbours =
@@ -647,6 +669,10 @@ pub(super) fn walk(
                     // moment the builder evaluates and names. Equal to `lt`
                     // for a layer with no map.
                     let mut st = lumit_core::model::nested_source_time(layer, nested, lt);
+                    let nested_at = |at: f64| {
+                        let lt = clocks.local_time(layer, at);
+                        lumit_core::model::nested_source_time(layer, nested, lt)
+                    };
                     // A held nested frame wants no decodes. Asked only
                     // where the builder will ask by the same name: at the live
                     // time (a Posterize-held layer is built at another time,
@@ -677,7 +703,8 @@ pub(super) fn walk(
                         let (within, now) = ((comp, layer, nested), (t, lt, st));
                         moments::of_nested(ctx, within, &clocks, now, others, collapsed)
                     } else {
-                        Default::default()
+                        let moments = shutter_moments[idx].iter().map(|&(_, at)| nested_at(at));
+                        (moments.filter(|at| *at != st).collect(), Vec::new())
                     };
                     nested_moments.extend(pair.map(|(_, b, _)| b));
                     let mut inner = PlanContext { ..*ctx };
@@ -710,6 +737,8 @@ pub(super) fn walk(
                     let inner = PlanContext {
                         chain: &chain,
                         between: &between,
+                        filed_from: (filed_from != sample_times[idx])
+                            .then(|| nested_at(filed_from)),
                         ..inner
                     };
                     // A rebuild at another moment is made from pixels, so a
@@ -905,7 +934,7 @@ pub(super) fn walk(
                     .map(|m| {
                         let at = clocks.local_time_at(layer, m);
                         let mixed = moments::mixes(ctx.between, m);
-                        (moment_filed(m, t, comp_dt), at, mixed)
+                        (moment_filed(m, filed_from, comp_dt), at, mixed)
                     });
                 puppet_reference::push_layer_moments(
                     &mut shutter,
