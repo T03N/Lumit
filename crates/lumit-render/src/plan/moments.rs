@@ -51,6 +51,41 @@ pub(super) fn of_nested(
     (out, between)
 }
 
+pub(super) fn read_from_above(
+    comp: &Composition,
+    t: f64,
+    stepped: &[f64],
+    shutter: &[Vec<(f64, f64)>],
+    layer_moments: &mut [Vec<Moment>],
+) {
+    use lumit_core::model::EffectValue;
+    for (idx, l) in comp.layers.iter().enumerate() {
+        if stepped[idx] == t && shutter[idx].is_empty() {
+            continue;
+        }
+        let mut read: Vec<Uuid> = lumit_eval::matte::sources(comp, l)
+            .map(|(_, src)| src.id)
+            .collect();
+        for e in lumit_core::model_material::and_effects(l).filter(|e| e.enabled) {
+            read.extend(e.params.iter().filter_map(|p| match p.value {
+                EffectValue::Layer(id) => id,
+                _ => None,
+            }));
+        }
+        let above = comp.layers[..idx].iter().enumerate();
+        for (at, _) in above.filter(|(_, src)| read.contains(&src.id)) {
+            let own = |m: f64| m == stepped[at] || shutter[at].iter().any(|(_, o)| *o == m);
+            let shutter = shutter[idx].iter().map(|&(_, m)| m);
+            for m in std::iter::once(stepped[idx]).chain(shutter) {
+                let m = Moment::plain(m);
+                if !own(m.time) && !layer_moments[at].contains(&m) {
+                    layer_moments[at].push(m);
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn shown_by(
     layer: &lumit_core::model::Layer,
     doc: &Document,

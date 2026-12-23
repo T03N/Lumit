@@ -613,7 +613,6 @@ fn nested_graph_jobs(
     };
     let ctx = &PlanContext {
         between: &[],
-        filed_from: None,
         ..*ctx
     };
     visited.push(named);

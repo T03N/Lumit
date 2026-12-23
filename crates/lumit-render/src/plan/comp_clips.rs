@@ -68,6 +68,7 @@ pub(super) fn plan(
     let filed_from = ctx.filed_from.unwrap_or(t);
     let ctx = &PlanContext {
         between: &between,
+        held: ctx.held.filter(|_| sample_t == t),
         filed_from: (filed_from != sample_t)
             .then(|| clip.nested_time(nested, clocks.local_time(layer, filed_from))),
         ..*ctx

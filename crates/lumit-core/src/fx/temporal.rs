@@ -102,11 +102,19 @@ pub fn stack_posterize(
 /// grid above dominates. Pure and deterministic, and shared by the preview
 /// decode planner and export so the two hold the identical frame.
 pub fn posterize_sample_times(comp: &Composition, clocks: &GroupClocks<'_>, t: f64) -> Vec<f64> {
+    let above = posterized_above(comp, clocks, t);
+    let layers = comp.layers.iter().zip(above);
+    layers
+        .map(|(layer, at)| posterize_held(clocks, layer, at))
+        .collect()
+}
+
+pub fn posterized_above(comp: &Composition, clocks: &GroupClocks<'_>, t: f64) -> Vec<f64> {
     let solo = crate::model::any_picture_solo(comp);
     let mut below_hold = t;
     let mut out = Vec::with_capacity(comp.layers.len());
     for layer in &comp.layers {
-        out.push(posterize_held(clocks, layer, below_hold));
+        out.push(below_hold);
         below_hold = held_below(clocks, solo, layer, below_hold);
     }
     out
@@ -428,7 +436,9 @@ pub fn accumulation_shutter(
                 .map(|(off, at)| (off, posterize_held(clocks, layer, at)))
                 .collect();
             let now = posterize_held(clocks, layer, below_hold);
-            let live = layer.switches.visible && clocks.in_span(layer, below_hold);
+            let live = layer.switches.visible
+                && clocks.in_span(layer, below_hold)
+                && !matches!(layer.kind, crate::model::LayerKind::Precomp { .. });
             merge(&mut mine, own(now, live));
             out.push(mine);
         }

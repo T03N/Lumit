@@ -2700,6 +2700,8 @@ fn comp_walk(
     ]
     .map(|s| s.filter(|_| !spliced));
     let maps = crate::cloud::map_layers(comp, spliced);
+    let held = rebuild_keys
+        .map(|_| lumit_core::fx::temporal::posterize_sample_times(comp, &clocks, t_comp));
     let mut draws: Vec<CompLayerDraw> = Vec::new();
     let lens = std::cell::OnceCell::new();
     for (idx, layer) in comp.layers.iter().enumerate().rev() {
@@ -2753,6 +2755,7 @@ fn comp_walk(
         // held/sub-frame re-render must not re-sample (docs/impl/
         // temporal-rerender.md §5). Equal to `lt` on an ordinary render.
         let frame_lt = clocks.local_time(layer, frame_t);
+        let stepped = held.as_ref().is_some_and(|at| at[idx] != t_comp);
         // Which frame of the **file** this layer is showing. The plan
         // worked it out to decide what to decode, the decode carried it here,
         // and a Roto brush's matte is indexed by it — the document holds no
@@ -3055,7 +3058,7 @@ fn comp_walk(
                         .filter(|_| !visited.contains(&nested_id))?;
                     let nested = nested.as_ref();
                     let st = clip.nested_time(nested, lt);
-                    let keys = keys.filter(|_| !then);
+                    let keys = keys.filter(|_| !then && !stepped);
                     visited.push(nested_id);
                     let mut nested_draws = comp_walk(
                         doc,
@@ -3253,6 +3256,11 @@ fn comp_walk(
                     lumit_core::template::placed::for_layer(project, comp, layer, lt, t_comp, None);
                 let doc = placed.as_ref().unwrap_or(project);
                 let nested = doc.comp(*nested_id).unwrap_or(nested);
+                let (keys, rebuild_keys) = if stepped {
+                    (None, None)
+                } else {
+                    (keys, rebuild_keys)
+                };
                 // **The Retime map** (§5.6): which moment of the nested comp
                 // this layer shows. Every site that evaluates the comp reads
                 // `st`; the layer's own opacity, paint and collapse keep `lt`,
@@ -3272,8 +3280,7 @@ fn comp_walk(
                     (st, frame_st) = (a, a);
                 }
                 let fps = comp.frame_rate.fps();
-                if let Some((a, _, _)) = with
-                    .sampled
+                if let Some((a, _, _)) = (with.sampled || with.rebuild)
                     .then(|| lumit_core::precomp_flow::pair(layer, nested, frame_lt, fps))
                     .flatten()
                 {

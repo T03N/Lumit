@@ -172,10 +172,12 @@ pub(super) fn walk(
     // cut, which is the neighbour a temporal effect above the two reads. It
     // is planned all the same, or that neighbour is drawn without it.
     let posterized = lumit_core::fx::temporal::posterize_sample_times(comp, &clocks, t);
+    let stepped = lumit_core::fx::temporal::posterized_above(comp, &clocks, t);
+    moments::read_from_above(comp, t, &stepped, &shutter_moments, &mut layer_moments);
     let shutter_spans: Vec<bool> = comp
         .layers
         .iter()
-        .zip(shutter_moments.iter().zip(&posterized))
+        .zip(shutter_moments.iter().zip(&stepped))
         .map(|(l, (moments, &held))| {
             clocks.in_span(l, held) || moments.iter().any(|&(_, at)| clocks.in_span(l, at))
         })
@@ -188,11 +190,25 @@ pub(super) fn walk(
     };
     // Those moments on a layer's own clock, which is the clock a graph it
     // applies runs on.
-    let graph_moments = |idx: usize, l: &Layer| -> Vec<f64> {
-        layer_moments[idx]
-            .iter()
-            .map(|at| clocks.local_time_at(l, at))
-            .collect()
+    let graph_moments: Vec<Vec<f64>> = comp
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(idx, l)| {
+            let held = Some(stepped[idx]).filter(|at| *at != t);
+            let shutter = shutter_moments[idx].iter().map(|&(_, at)| at);
+            let plain = held.into_iter().chain(shutter).map(Moment::plain);
+            let all = layer_moments[idx].iter().copied().chain(plain);
+            all.map(|at| clocks.local_time_at(l, &at)).collect()
+        })
+        .collect();
+    let graph_from = |idx: usize, l: &Layer, lt: f64| {
+        let from = clocks.local_time(l, filed_from);
+        PlanContext {
+            filed_from: (from != lt).then_some(from),
+            held: ctx.held.filter(|_| stepped[idx] == t),
+            ..*ctx
+        }
     };
     for (idx, l) in comp.layers.iter().enumerate() {
         if occluder.is_some_and(|o| idx > o) {
@@ -263,7 +279,8 @@ pub(super) fn walk(
                     clocks.local_time(l, t),
                     l.start_offset.0,
                 );
-                nested_graph_jobs(ctx, e, lt, &graph_moments(idx, l), jobs, visited);
+                let ctx = &graph_from(idx, l, lt);
+                nested_graph_jobs(ctx, e, lt, &graph_moments[idx], jobs, visited);
             }
         }
     }
@@ -280,9 +297,10 @@ pub(super) fn walk(
             continue;
         }
         let lt = clocks.local_time(l, t);
+        let ctx = &graph_from(idx, l, lt);
         let seen = seen_at(doc, l, lt);
         for e in seen.effects.iter().filter(|e| e.enabled) {
-            nested_graph_jobs(ctx, e, lt, &graph_moments(idx, l), jobs, visited);
+            nested_graph_jobs(ctx, e, lt, &graph_moments[idx], jobs, visited);
         }
     }
     // **And the same effect on a live group's header** (docs/impl/
@@ -507,7 +525,9 @@ pub(super) fn walk(
                 let drawn = !seen.is_adjustment() && crate::overlap::drawn(doc, seen, shown);
                 let drawn_now = drawn && sample_times[idx] == t;
                 let own = crate::overlap::neighbours(doc, seen, t, comp_dt);
-                let own = own.into_iter().filter(|_| drawn_now);
+                let own = own
+                    .into_iter()
+                    .filter(|_| drawn_now && ctx.filed_from.is_none());
                 moments.extend(own.map(|(o, _)| {
                     let at = lt_of(t + f64::from(o) * comp_dt);
                     (f64::from(o), at, whole)
@@ -681,10 +701,10 @@ pub(super) fn walk(
                     let live = sample_times[idx] == t;
                     // On Flow between two frames, the frame before is built
                     // and the frame after is one more moment of it.
-                    let pair = live
-                        .then(|| {
-                            lumit_core::precomp_flow::pair(layer, nested, lt, comp.frame_rate.fps())
-                        })
+                    let fps = comp.frame_rate.fps();
+                    let pair_at = |lt| lumit_core::precomp_flow::pair(layer, nested, lt, fps);
+                    let pair = (live && ctx.filed_from.is_none())
+                        .then(|| pair_at(lt))
                         .flatten();
                     if let Some((a, _, _)) = pair {
                         st = a;
@@ -707,7 +727,10 @@ pub(super) fn walk(
                         (moments.filter(|at| *at != st).collect(), Vec::new())
                     };
                     nested_moments.extend(pair.map(|(_, b, _)| b));
-                    let mut inner = PlanContext { ..*ctx };
+                    let mut inner = PlanContext {
+                        held: ctx.held.filter(|_| live),
+                        ..*ctx
+                    };
                     let mut relative = None;
                     if let Some((seen, shared)) = seen.zip(shared) {
                         let context =
@@ -737,8 +760,10 @@ pub(super) fn walk(
                     let inner = PlanContext {
                         chain: &chain,
                         between: &between,
-                        filed_from: (filed_from != sample_times[idx])
-                            .then(|| nested_at(filed_from)),
+                        filed_from: (filed_from != sample_times[idx]).then(|| {
+                            pair_at(clocks.local_time(layer, filed_from))
+                                .map_or_else(|| nested_at(filed_from), |(a, _, _)| a)
+                        }),
                         ..inner
                     };
                     // A rebuild at another moment is made from pixels, so a
