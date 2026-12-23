@@ -108,6 +108,64 @@ fn accumulation_on_a_precomp_keys_the_moments_its_shutter_reads() {
 }
 
 #[test]
+fn accumulation_on_an_adjustment_keys_the_moments_its_shutter_reads() {
+    let doc = Document::new();
+    let ramp = |values: [f64; 3]| Property {
+        animation: Animation::Keyframed(
+            [0, 5, 10]
+                .into_iter()
+                .zip(values)
+                .map(|(at, value)| Keyframe {
+                    time: Rational::new(at, 1).unwrap(),
+                    value,
+                    interp_in: SideInterp::Linear,
+                    interp_out: SideInterp::Linear,
+                })
+                .collect(),
+        ),
+        extra: serde_json::Map::new(),
+    };
+    let scene = |before: [f64; 3], force: bool| {
+        let mut shutter = lumit_core::fx::builtins::instantiate("accumulation_mb").unwrap();
+        for p in &mut shutter.params {
+            if p.id == "force_all" {
+                p.value = lumit_core::model::EffectValue::Bool(force);
+            }
+        }
+        let mut adjust = text_layer("", 0.0, 10.0, 0.0);
+        adjust.kind = LayerKind::Adjustment;
+        adjust.effects.push(shutter);
+        let mut ends = text_layer("ends", 0.0, 5.0, 0.0);
+        ends.id = Uuid::from_u128(1);
+        ends.transform.position_x = ramp(before);
+        let still = text_layer("still", 0.0, 10.0, 0.0);
+        let mut comp = comp_with(vec![ends, still]);
+        for (n, layer) in comp.layers.iter_mut().enumerate() {
+            layer.id = Uuid::from_u128(n as u128 + 1);
+        }
+        adjust.id = Uuid::from_u128(9);
+        comp.layers.insert(0, adjust);
+        comp.id = Uuid::from_u128(10);
+        comp
+    };
+    for force in [false, true] {
+        let was = scene([0.0; 3], force);
+        let edited = scene([0.0, 500.0, 0.0], force);
+        let fps = was.frame_rate.fps();
+        assert_ne!(
+            key(&doc, &was, 5.0),
+            key(&doc, &edited, 5.0),
+            "the frame at a cut blends the shot before it"
+        );
+        assert_eq!(
+            key(&doc, &was, 5.0 + 1.0 / fps),
+            key(&doc, &edited, 5.0 + 1.0 / fps),
+            "and the next frame does not"
+        );
+    }
+}
+
+#[test]
 fn accumulation_on_a_precomp_keys_the_motion_blur_it_forces_inside() {
     let key_at = |time: i64, value: f64| Keyframe {
         time: Rational::new(time, 1).unwrap(),

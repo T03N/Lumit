@@ -88,6 +88,9 @@ fn feed_shutter(
     stamper: &dyn SourceStamper,
     visited: &mut Vec<Uuid>,
 ) -> Option<()> {
+    if layer.is_adjustment() {
+        return feed_shutter_below(h, (doc, comp), layer, t, quality, stamper, visited);
+    }
     let lumit_core::model::LayerKind::Precomp { comp: id } = layer.kind else {
         return Some(());
     };
@@ -146,6 +149,35 @@ fn feed_shutter(
         }
         h.update(&name?.0.to_le_bytes());
         h.update(&between_key(doc, nested, nt, stamper).to_le_bytes());
+    }
+    Some(())
+}
+
+fn feed_shutter_below(
+    h: &mut blake3::Hasher,
+    (doc, comp): (&Arc<Document>, &Composition),
+    layer: &Layer,
+    t: f64,
+    quality: Quality,
+    stamper: &dyn SourceStamper,
+    visited: &mut Vec<Uuid>,
+) -> Option<()> {
+    use lumit_core::fx::temporal::{adjustment_shutter, motion_blur_forced};
+    if visited.contains(&Uuid::nil()) {
+        return Some(());
+    }
+    let Some((p, moments)) = adjustment_shutter(comp, layer, &GroupClocks::new(comp), t) else {
+        return Some(());
+    };
+    let forced = p.forced_layer_mb().map(|mb| motion_blur_forced(comp, mb));
+    let shown = forced.as_ref().unwrap_or(comp);
+    h.update(b"shutter-below/");
+    for (_, at) in moments {
+        visited.push(Uuid::nil());
+        let name = super::comp_key_visited(doc, shown, at, quality, stamper, visited);
+        visited.pop();
+        h.update(&name?.0.to_le_bytes());
+        h.update(&between_key(doc, comp, at, stamper).to_le_bytes());
     }
     Some(())
 }
@@ -297,15 +329,18 @@ fn feed_clip_moments(
     } else {
         Vec::new()
     };
-    let neighbours = window.into_iter().filter(|&o| o != 0).map(f64::from);
-    for off in at
+    let neighbours = window.into_iter().filter(|&o| o != 0).map(|o| {
+        let off = f64::from(o);
+        (off, t + off * dt)
+    });
+    let shutter_at = |off| lumit_core::fx::temporal::shutter_moment(comp, t, off);
+    for (off, tau) in at
         .and_then(|at| shutter.get(at))
         .into_iter()
         .flatten()
-        .copied()
+        .map(|&off| (off, shutter_at(off)))
         .chain(neighbours)
     {
-        let tau = t + off * dt;
         h.update(b"clip-moment/");
         feed_f64(h, off);
         let lt = lumit_core::time::layer_time(tau, layer.start_offset.0);

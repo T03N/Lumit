@@ -284,6 +284,9 @@ pub(super) fn walk(
     // layer's footage is wanted at by the adjustments above it, in comp
     // frames. Empty everywhere in an ordinary comp.
     let shutter_offsets = lumit_core::fx::temporal::accumulation_shutter_offsets(&comp.layers, t);
+    let shutter_at = |idx: usize, off: f64| {
+        lumit_core::fx::temporal::shutter_moment(comp, sample_times[idx], off)
+    };
     for (idx, layer) in comp.layers.iter().enumerate() {
         let Some(needed) = wanted.get(&layer.id) else {
             continue;
@@ -461,7 +464,7 @@ pub(super) fn walk(
                 // The other moments it is drawn at: the shutter's, picked as Blend picks,
                 // and those a temporal effect above rebuilds it at, unless Posterize-held.
                 let shutter = shutter_offsets[idx].iter().map(|&off| {
-                    let at = lt_of(sample_times[idx] + off * comp_dt);
+                    let at = lt_of(shutter_at(idx, off));
                     (off, at, mixed)
                 });
                 let filed = |m: &Moment| {
@@ -872,7 +875,7 @@ pub(super) fn walk(
                 let mut shutter: Vec<crate::decode::ShutterSample> = shutter_offsets[idx]
                     .iter()
                     .map(|&off| {
-                        let slt = clocks.local_time(layer, sample_times[idx] + off * comp_dt);
+                        let slt = clocks.local_time(layer, shutter_at(idx, off));
                         let sst = layer.source_time_at(slt);
                         let (source_frame, blend) =
                             lumit_core::pixels::frame_pick(sst, fps, src_frames, true, sample_fps);

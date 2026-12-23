@@ -276,6 +276,36 @@ pub fn held_in(comp: &Composition, t: f64) -> f64 {
 }
 
 #[must_use]
+pub fn shutter_moment(comp: &Composition, t: f64, offset: f64) -> f64 {
+    let at = t + offset / comp.frame_rate.fps().max(1.0);
+    if (0.0..comp.duration.0.to_f64()).contains(&t) {
+        held_in(comp, at)
+    } else {
+        at
+    }
+}
+
+#[must_use]
+pub fn adjustment_shutter(
+    comp: &Composition,
+    layer: &Layer,
+    clocks: &GroupClocks<'_>,
+    t: f64,
+) -> Option<(AccumulationMbParams, Vec<(f64, f64)>)> {
+    if !layer.is_adjustment() {
+        return None;
+    }
+    let lt = clocks.local_time(layer, t);
+    let p = stack_accumulation_mb(&layer.effects, layer.switches.fx, lt)?;
+    let moments: Vec<_> = p
+        .sample_offsets()
+        .into_iter()
+        .map(|off| (off, shutter_moment(comp, t, off)))
+        .collect();
+    (!moments.is_empty()).then_some((p, moments))
+}
+
+#[must_use]
 pub fn motion_blur_forced(comp: &Composition, mb: crate::model::MotionBlur) -> Composition {
     let mut comp = comp.clone();
     comp.motion_blur = mb;
@@ -308,11 +338,10 @@ pub fn precomp_shutter(
     if now < 0.0 || now >= nested.duration.0.to_f64() {
         return None;
     }
-    let dt = 1.0 / comp.frame_rate.fps().max(1.0);
     let moments: Vec<_> = p
         .sample_offsets()
         .into_iter()
-        .map(|off| held_in(comp, t + off * dt))
+        .map(|off| shutter_moment(comp, t, off))
         .map(|at| (at, held_in(nested, nested_at(at))))
         .collect();
     (!moments.is_empty()).then_some((p, moments))

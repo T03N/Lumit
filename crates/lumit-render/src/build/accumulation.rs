@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use lumit_core::fx::schema::MATTE_PARAM;
-use lumit_core::fx::temporal::{stack_accumulation_mb, AccumulationMbParams};
+use lumit_core::fx::temporal::{adjustment_shutter, AccumulationMbParams};
 use lumit_core::group::retime::{GroupClocks, On};
 use lumit_core::model::{
     CameraPose, Composition, Document, EffectInstance, EffectNamespace, Layer, MotionBlur,
@@ -26,19 +26,12 @@ pub(super) fn below(
     visited: &mut Vec<Uuid>,
     clone: ((u32, u32), Option<On>, f32),
 ) -> Option<AccumulationBelow> {
-    let lt = GroupClocks::new(comp).local_time(layer, t_comp);
-    let p = stack_accumulation_mb(&layer.effects, layer.switches.fx, lt)?;
-    let offsets = p.sample_offsets();
-    if offsets.is_empty() {
-        return None;
-    }
-    let dt = 1.0 / comp.frame_rate.fps().max(1.0);
+    let (p, moments) = adjustment_shutter(comp, layer, &GroupClocks::new(comp), t_comp)?;
     let force_mb = p.forced_layer_mb();
     let below = &comp.layers[idx + 1..];
-    let samples: Vec<Sample> = offsets
-        .iter()
-        .map(|off| {
-            let tau = t_comp + off * dt;
+    let samples: Vec<Sample> = moments
+        .into_iter()
+        .map(|(off, tau)| {
             let mut at_moment_by_layer = pixels_by_layer.clone();
             let bits = off.to_bits();
             for lp in pixels_by_layer.values() {
