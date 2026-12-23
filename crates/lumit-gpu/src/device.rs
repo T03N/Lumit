@@ -15,7 +15,11 @@ pub(crate) fn engine_adapter() -> Result<wgpu::Adapter, GpuError> {
     } else if cfg!(target_os = "macos") {
         desc.backends = wgpu::Backends::METAL;
     }
-    let instance = wgpu::Instance::new(&desc);
+    let instance = {
+        static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one_at_a_time = STARTING.lock();
+        wgpu::Instance::new(&desc)
+    };
     #[cfg(windows)]
     let adapter = pick(&instance, power);
     #[cfg(windows)]
