@@ -802,8 +802,13 @@ pub(super) fn feed_effect_stack(
                             // further effect-refs, so the source's own
                             // layer-inputs stay source-only, matching the render
                             // (they resolve to passthrough) and bounding recursion.
-                            if allow_after_effects_refs && mode.folds_effects() {
+                            let tap = e.effect.match_name
+                                == lumit_core::fx::drivers::layer_points::MATCH_NAME;
+                            let folds = allow_after_effects_refs
+                                || tap && !crate::key_memo::seen(visited, &src.id);
+                            if folds && mode.folds_effects() {
                                 h.update(b"ref-fx/");
+                                visited.extend(tap.then_some(src.id));
                                 for stack in [&src.effects, &src.styles] {
                                     feed_effect_stack(
                                         h,
@@ -819,6 +824,9 @@ pub(super) fn feed_effect_stack(
                                         visited,
                                         false,
                                     )?;
+                                }
+                                if tap {
+                                    visited.pop();
                                 }
                             }
                         }

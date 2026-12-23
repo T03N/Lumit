@@ -533,6 +533,51 @@ fn particulate_keys_earlier_emission_and_camera_motion() {
         "a tap keys the far layer's whole emission history"
     );
 
+    let mut matted = tapped.clone();
+    matted.layers[0].switches.visible = false;
+    let mut shown = text_layer("shown", 0.0, 10.0, 0.0);
+    shown.matte = Some(lumit_core::model::MatteRef {
+        layer: matted.layers[0].id,
+        channel: lumit_core::model::MatteChannel::Alpha,
+        inverted: false,
+        source: Default::default(),
+    });
+    matted.layers.insert(0, shown);
+    let mut edited = matted.clone();
+    set_rate(&mut edited.layers[2].effects[0], 90.0);
+    assert_ne!(
+        key(&doc, &matted, 2.5),
+        key(&doc, &edited, 2.5),
+        "and so does a tap on the layer's matte"
+    );
+
+    let mut back = lumit_core::fx::builtins::instantiate("layer_points").unwrap();
+    set(
+        &mut back,
+        "source",
+        EffectValue::Layer(Some(matted.layers[1].id)),
+    );
+    let far = &mut matted.layers[2];
+    far.graph = LayerGraph {
+        edges: vec![Edge {
+            from: OutputRef::Driver {
+                node: back.id,
+                port: "points".into(),
+            },
+            to: InputRef::Param {
+                node: NodeRef::Effect(far.effects[0].id),
+                port: "points".into(),
+            },
+        }],
+        nodes: vec![back],
+        ..LayerGraph::default()
+    };
+    assert_eq!(
+        key(&doc, &matted, 2.5),
+        key(&doc, &matted, 2.5),
+        "two layers tapping each other are still named"
+    );
+
     let mut trail = text_layer("trail", 0.0, 10.0, 0.0);
     trail.switches.three_d = true;
     let mut p = particulate();
