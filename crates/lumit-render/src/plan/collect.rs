@@ -162,14 +162,25 @@ pub(super) fn walk(
             );
         }
     }
+    // Accumulation motion blur (docs/08 §3.26): the sub-frame moments each
+    // layer's footage is wanted at by the adjustments above it, in comp
+    // frames. Empty everywhere in an ordinary comp.
+    let mut shutter_moments = lumit_core::fx::temporal::accumulation_shutter(comp, &clocks, t);
     // A layer out of its span now may be in it at one of those moments: a
     // clone at a moment a stamp shows, or the next shot on the frame before a
     // cut, which is the neighbour a temporal effect above the two reads. It
     // is planned all the same, or that neighbour is drawn without it.
+    let shutter_spans: Vec<bool> = comp
+        .layers
+        .iter()
+        .zip(&shutter_moments)
+        .map(|(l, moments)| moments.iter().any(|&(_, at)| clocks.in_span(l, at)))
+        .collect();
     let moment_in_span = |idx: usize, l: &Layer| {
         layer_moments
             .get(idx)
             .is_some_and(|moments| moments.iter().any(|at| clocks.in_span_at(l, at)))
+            || shutter_spans[idx]
     };
     // Those moments on a layer's own clock, which is the clock a graph it
     // applies runs on.
@@ -278,15 +289,15 @@ pub(super) fn walk(
     // the held re-render the draw builder performs, and one only a held
     // projection reads at the frame it holds. `sample_times[idx]` is the comp
     // time for `comp.layers[idx]`, `t` for every layer in an ordinary comp.
-    let sample_times = lumit_core::fx::temporal::posterize_sample_times(&comp.layers, t);
-    let sample_times = lumit_core::model_material::with_held_frames(comp, sample_times, t);
-    // Accumulation motion blur (docs/08 §3.26): the sub-frame moments each
-    // layer's footage is wanted at by the adjustments above it, in comp
-    // frames. Empty everywhere in an ordinary comp.
-    let shutter_offsets = lumit_core::fx::temporal::accumulation_shutter_offsets(&comp.layers, t);
-    let shutter_at = |idx: usize, off: f64| {
-        lumit_core::fx::temporal::shutter_moment(comp, sample_times[idx], off)
-    };
+    let posterized = lumit_core::fx::temporal::posterize_sample_times(comp, &clocks, t);
+    let sample_times = lumit_core::model_material::with_held_frames(comp, posterized.clone(), t);
+    for (idx, &at) in sample_times.iter().enumerate() {
+        if at != posterized[idx] {
+            for (off, moment) in &mut shutter_moments[idx] {
+                *moment = lumit_core::fx::temporal::shutter_moment(comp, at, *off);
+            }
+        }
+    }
     for (idx, layer) in comp.layers.iter().enumerate() {
         let Some(needed) = wanted.get(&layer.id) else {
             continue;
@@ -463,10 +474,9 @@ pub(super) fn walk(
                 let lt_of = |tau: f64| clocks.local_time(layer, tau);
                 // The other moments it is drawn at: the shutter's, picked as Blend picks,
                 // and those a temporal effect above rebuilds it at, unless Posterize-held.
-                let shutter = shutter_offsets[idx].iter().map(|&off| {
-                    let at = lt_of(shutter_at(idx, off));
-                    (off, at, mixed)
-                });
+                let shutter = shutter_moments[idx]
+                    .iter()
+                    .map(|&(off, at)| (off, lt_of(at), mixed));
                 let filed = |m: &Moment| {
                     let at = clocks.local_time_at(layer, m);
                     let pick = if moments::mixes(ctx.between, m) {
@@ -663,7 +673,7 @@ pub(super) fn walk(
                     // map the way `st` did. A Posterize-held layer keeps its
                     // held footage.
                     let (mut nested_moments, between) = if live {
-                        let others = (&layer_moments[idx][..], &shutter_offsets[idx][..]);
+                        let others = (&layer_moments[idx][..], &shutter_moments[idx][..]);
                         let (within, now) = ((comp, layer, nested), (t, lt, st));
                         moments::of_nested(ctx, within, &clocks, now, others, collapsed)
                     } else {
@@ -776,7 +786,7 @@ pub(super) fn walk(
                 if flat
                     && matches!(needed, Needed::Draw)
                     && layer_moments[idx].is_empty()
-                    && shutter_offsets[idx].is_empty()
+                    && shutter_moments[idx].is_empty()
                     && sample_times[idx] == t
                     && outside_frame(comp, layer, lt, nat_w, nat_h)
                 {
@@ -872,10 +882,10 @@ pub(super) fn walk(
                 // its own settings: flow can tear on footage it cannot
                 // measure, and it runs only where the user switched it on.
                 // Empty for every layer no such adjustment covers.
-                let mut shutter: Vec<crate::decode::ShutterSample> = shutter_offsets[idx]
+                let mut shutter: Vec<crate::decode::ShutterSample> = shutter_moments[idx]
                     .iter()
-                    .map(|&off| {
-                        let slt = clocks.local_time(layer, shutter_at(idx, off));
+                    .map(|&(off, at)| {
+                        let slt = clocks.local_time(layer, at);
                         let sst = layer.source_time_at(slt);
                         let (source_frame, blend) =
                             lumit_core::pixels::frame_pick(sst, fps, src_frames, true, sample_fps);

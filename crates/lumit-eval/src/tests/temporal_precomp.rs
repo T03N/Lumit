@@ -234,3 +234,28 @@ fn accumulation_on_a_precomp_keys_the_mix_of_footage_frames_inside_it() {
     let blurred = comp_with(vec![pre]);
     assert_ne!(named(&blurred, 2.1), named(&blurred, 2.3));
 }
+
+#[test]
+fn posterize_time_on_an_adjustment_keys_the_moment_it_holds() {
+    let doc = Document::new();
+    let scene = |x: f64| {
+        let mut grid = lumit_core::fx::builtins::instantiate("posterize_time").unwrap();
+        for p in grid.params.iter_mut().filter(|p| p.id == "rate") {
+            p.value = lumit_core::model::EffectValue::Float(Property::fixed(2.0));
+        }
+        let mut adjust = text_layer("", 0.0, 10.0, 0.0);
+        adjust.kind = LayerKind::Adjustment;
+        adjust.effects.push(grid);
+        let mut ends = text_layer("ends", 0.0, 5.1, 0.0);
+        ends.transform.position_x = Property::fixed(x);
+        let mut comp = comp_with(vec![adjust, ends]);
+        for (n, layer) in comp.layers.iter_mut().enumerate() {
+            layer.id = Uuid::from_u128(n as u128 + 1);
+        }
+        comp.id = Uuid::from_u128(10);
+        comp
+    };
+    let (was, edited) = (scene(0.0), scene(500.0));
+    assert_ne!(key(&doc, &was, 5.25), key(&doc, &edited, 5.25));
+    assert_eq!(key(&doc, &was, 5.75), key(&doc, &edited, 5.75));
+}

@@ -582,6 +582,50 @@ fn a_clip_under_accumulation_mb_is_planned_at_every_shutter_moment() {
         std::slice::from_ref(clear)
     ));
 
+    let picks = |comp: &Composition, t: f64| {
+        let jobs = plan_comp_frame(&doc, comp, t, Quality::default(), &probes);
+        jobs.iter().find(|j| j.layer == below_id).map(|job| {
+            let at = |frame: usize, blend: Option<(usize, f32)>| {
+                let part = blend.map_or(0.0, |(_, w)| w);
+                ((frame as f32 + part) * 100.0).round() / 100.0
+            };
+            let shutter: Vec<f32> = job
+                .shutter
+                .iter()
+                .map(|s| at(s.source_frame, s.blend))
+                .collect();
+            (job.source_frame, shutter)
+        })
+    };
+    let next = 1.0 + 1.0 / 30.0;
+    let spread = vec![59.25, 59.75, 60.25, 60.75];
+    let mut held = comp.clone();
+    let mut grid = held.layers[1].clone();
+    grid.id = Uuid::now_v7();
+    grid.effects = vec![lumit_core::fx::builtins::instantiate("posterize_time").unwrap()];
+    for p in grid.effects[0].params.iter_mut().filter(|p| p.id == "rate") {
+        p.value = lumit_core::model::EffectValue::Float(lumit_core::anim::Property::fixed(10.0));
+    }
+    held.layers.insert(2, grid.clone());
+    assert_eq!(
+        picks(&held, 1.0),
+        Some((60, vec![54.0, 54.0, 60.0, 60.0])),
+        "each sample steps to the grid"
+    );
+    held.layers.swap(1, 2);
+    assert_eq!(picks(&held, next), Some((60, spread.clone())));
+    held.layers[1].switches.visible = false;
+    assert_eq!(picks(&held, next).unwrap().0, 62);
+
+    let mut ended = comp.clone();
+    ended.layers[2].out_point = CompTime(Rational::new(1, 1).unwrap());
+    assert_eq!(
+        picks(&ended, 1.0).map(|(_, shutter)| shutter),
+        Some(spread),
+        "the shot before a cut is in the samples of the frame after it"
+    );
+    assert_eq!(picks(&ended, next), None);
+
     let flow = lumit_core::retime::FlowParams {
         smoothness: 0.25,
         ..lumit_core::retime::FlowParams::default()

@@ -18,7 +18,7 @@ pub(super) fn of_nested(
     (comp, layer, nested): (&Composition, &Layer, &Composition),
     clocks: &GroupClocks<'_>,
     (t, lt, st): (f64, f64, f64),
-    (rebuilt, shutter): (&[Moment], &[f64]),
+    (rebuilt, shutter): (&[Moment], &[(f64, f64)]),
     collapsed: bool,
 ) -> (Vec<f64>, Vec<f64>) {
     let dt = 1.0 / comp.frame_rate.fps().max(1.0);
@@ -34,11 +34,7 @@ pub(super) fn of_nested(
         .chain(ctx.between.iter().map(|&tau| nested_at(tau)))
         .collect();
     let mut out: Vec<f64> = rebuilt.iter().map(nested_at_moment).collect();
-    out.extend(
-        shutter
-            .iter()
-            .map(|&off| nested_at(lumit_core::fx::temporal::shutter_moment(comp, t, off))),
-    );
+    out.extend(shutter.iter().map(|&(_, at)| nested_at(at)));
     out.extend(&between);
     if !collapsed && !layer.is_adjustment() {
         let crosses = |o| {

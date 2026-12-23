@@ -89,6 +89,7 @@ fn feed_shutter(
     visited: &mut Vec<Uuid>,
 ) -> Option<()> {
     if layer.is_adjustment() {
+        feed_held_below(h, (doc, comp), layer, t, quality, stamper, visited)?;
         return feed_shutter_below(h, (doc, comp), layer, t, quality, stamper, visited);
     }
     let lumit_core::model::LayerKind::Precomp { comp: id } = layer.kind else {
@@ -150,6 +151,40 @@ fn feed_shutter(
         h.update(&name?.0.to_le_bytes());
         h.update(&between_key(doc, nested, nt, stamper).to_le_bytes());
     }
+    Some(())
+}
+
+fn feed_held_below(
+    h: &mut blake3::Hasher,
+    (doc, comp): (&Arc<Document>, &Composition),
+    layer: &Layer,
+    t: f64,
+    quality: Quality,
+    stamper: &dyn SourceStamper,
+    visited: &mut Vec<Uuid>,
+) -> Option<()> {
+    use lumit_core::fx::temporal::{posterize_held_time, stack_posterize};
+    use lumit_core::model::LayerKind;
+    let lt = GroupClocks::new(comp).local_time(layer, t);
+    let Some(at) = stack_posterize(&layer.effects, layer.switches.fx, lt)
+        .map(|p| posterize_held_time(t, p.rate, p.phase))
+        .filter(|at| *at != t)
+    else {
+        return Some(());
+    };
+    let mut below = comp.clone();
+    for l in &mut below.layers {
+        if !matches!(l.kind, LayerKind::Camera { .. } | LayerKind::Light { .. }) {
+            l.switches.visible = false;
+        }
+        if l.id == layer.id {
+            break;
+        }
+    }
+    h.update(b"held-below/");
+    let name = super::comp_key_visited(doc, &below, at, quality, stamper, visited)?;
+    h.update(&name.0.to_le_bytes());
+    h.update(&between_key(doc, &below, at, stamper).to_le_bytes());
     Some(())
 }
 
@@ -317,11 +352,12 @@ fn feed_clip_moments(
     };
     let dt = 1.0 / comp.frame_rate.fps().max(1.0);
     let at = comp.layers.iter().position(|l| l.id == layer.id);
-    let shutter = lumit_core::fx::temporal::accumulation_shutter_offsets(&comp.layers, t);
+    let clocks = GroupClocks::new(comp);
+    let shutter = lumit_core::fx::temporal::accumulation_shutter(comp, &clocks, t);
     let plays_comp = clips
         .iter()
         .any(|c| matches!(c.source, lumit_core::sequence::ClipSource::Comp(_)));
-    let lt = GroupClocks::new(comp).local_time(layer, t);
+    let lt = clocks.local_time(layer, t);
     let worn = lumit_core::grade::groups::seen_at(doc, layer, lt);
     let (fx, on) = (&worn.effects, layer.switches.fx);
     let window = if plays_comp && stack_is_temporal(fx, on) {
@@ -333,12 +369,11 @@ fn feed_clip_moments(
         let off = f64::from(o);
         (off, t + off * dt)
     });
-    let shutter_at = |off| lumit_core::fx::temporal::shutter_moment(comp, t, off);
     for (off, tau) in at
         .and_then(|at| shutter.get(at))
         .into_iter()
         .flatten()
-        .map(|&off| (off, shutter_at(off)))
+        .copied()
         .chain(neighbours)
     {
         h.update(b"clip-moment/");

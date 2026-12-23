@@ -500,4 +500,38 @@ fn a_clips_effect_keeps_its_matte_through_a_transition() {
     assert!(inverted(&open) > 100, "the outgoing clip is inverted");
     assert_eq!(inverted(&shut), 0, "and a black matte holds it back");
     assert_ne!(key_of(&shut, comp, 1.25), key_of(&open, comp, 1.25));
+
+    let bypassed = |doc: &Arc<Document>| {
+        let mut doc = Document::clone(doc);
+        doc.comp_mut(comp).unwrap().layers[0].switches.fx = false;
+        Arc::new(doc)
+    };
+    let (shut, open) = (bypassed(&shut), bypassed(&open));
+    assert_eq!(inverted(&open), 0, "a bypassed row runs no clip effect");
+    assert_eq!(key_of(&shut, comp, 1.25), key_of(&open, comp, 1.25));
+
+    let faded = |doc: &Arc<Document>| {
+        let mut doc = Document::clone(doc);
+        let comp = doc.comp_mut(comp).unwrap();
+        let LayerKind::Sequence { clips } = &mut comp.layers[0].kind else {
+            panic!("a row");
+        };
+        clips[0].effects.clear();
+        let size = f64::from(COMP);
+        let mut fade =
+            lumit_core::sequence::transition::fresh("luma_fade", None, size, size).unwrap();
+        for p in fade.params.iter_mut().filter(|p| p.id == MATTE_PARAM) {
+            p.value = EffectValue::Layer(Some(id));
+        }
+        clips[1].transition = Some(fade);
+        Arc::new(doc)
+    };
+    for on in [true, false] {
+        let set = |doc: &Arc<Document>| {
+            let mut doc = Document::clone(&faded(doc));
+            doc.comp_mut(comp).unwrap().layers[0].switches.fx = on;
+            key_of(&Arc::new(doc), comp, 1.25)
+        };
+        assert_ne!(set(&shut), set(&open), "row effects {on}");
+    }
 }

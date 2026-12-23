@@ -101,28 +101,30 @@ pub fn stack_posterize(
 /// adjustments compose by snapping the already-held time again, so a coarser
 /// grid above dominates. Pure and deterministic, and shared by the preview
 /// decode planner and export so the two hold the identical frame.
-pub fn posterize_sample_times(layers: &[Layer], t_comp: f64) -> Vec<f64> {
-    let mut below_hold = t_comp;
-    let mut out = Vec::with_capacity(layers.len());
-    for layer in layers {
-        let mut sample_t = below_hold;
-        let lt = crate::time::layer_time(below_hold, layer.start_offset.0);
-        let here = stack_posterize(&layer.effects, layer.switches.fx, lt);
-        if let Some(p) = &here {
-            sample_t = posterize_held_time(below_hold, p.rate, p.phase);
-        }
-        out.push(sample_t);
-        // A Posterize carried by an ADJUSTMENT layer holds every layer beneath
-        // it too (the composite below is its effect input) — compose its
-        // grid onto the running below-hold so nested holds snap the
-        // already-held time again.
-        if let Some(p) = &here {
-            if layer.is_adjustment() {
-                below_hold = posterize_held_time(below_hold, p.rate, p.phase);
-            }
+pub fn posterize_sample_times(comp: &Composition, clocks: &GroupClocks<'_>, t: f64) -> Vec<f64> {
+    let mut below_hold = t;
+    let mut out = Vec::with_capacity(comp.layers.len());
+    for layer in &comp.layers {
+        let held = posterize_held(clocks, layer, below_hold);
+        out.push(held);
+        if layer.is_adjustment() && adjusts(comp, clocks, layer, t) {
+            below_hold = held;
         }
     }
     out
+}
+
+fn posterize_held(clocks: &GroupClocks<'_>, layer: &Layer, t: f64) -> f64 {
+    let lt = clocks.local_time(layer, t);
+    stack_posterize(&layer.effects, layer.switches.fx, lt)
+        .map_or(t, |p| posterize_held_time(t, p.rate, p.phase))
+}
+
+fn adjusts(comp: &Composition, clocks: &GroupClocks<'_>, layer: &Layer, t: f64) -> bool {
+    layer.switches.visible
+        && !layer.graph.out_unwired
+        && clocks.in_span(layer, t)
+        && (layer.switches.solo || !crate::model::any_picture_solo(comp))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -369,34 +371,47 @@ pub fn precomp_shutter(
 /// deduplicated on the exact value, since each consumer looks its offsets up
 /// by the same maths that made them. Visibility and span are read at `t_comp`,
 /// as the draw builder reads them for the draw itself.
-pub fn accumulation_shutter_offsets(layers: &[Layer], t_comp: f64) -> Vec<Vec<f64>> {
-    let mut above: Vec<f64> = Vec::new();
-    let mut out = Vec::with_capacity(layers.len());
-    for layer in layers {
-        let live = layer.switches.visible
-            && t_comp >= layer.in_point.0.to_f64()
-            && t_comp < layer.out_point.0.to_f64();
-        let lt = crate::time::layer_time(t_comp, layer.start_offset.0);
-        let own = live
-            .then(|| stack_accumulation_mb(&layer.effects, layer.switches.fx, lt))
-            .flatten()
-            .map(|p| p.sample_offsets())
-            .unwrap_or_default();
-        let merge = |into: &mut Vec<f64>| {
-            for &off in &own {
-                if !into.iter().any(|o| o.to_bits() == off.to_bits()) {
-                    into.push(off);
-                }
+pub fn accumulation_shutter(
+    comp: &Composition,
+    clocks: &GroupClocks<'_>,
+    t: f64,
+) -> Vec<Vec<(f64, f64)>> {
+    let merge = |into: &mut Vec<(f64, f64)>, own: Vec<(f64, f64)>| {
+        for (off, at) in own {
+            if !into.iter().any(|(o, _)| o.to_bits() == off.to_bits()) {
+                into.push((off, at));
             }
-            into.sort_by(f64::total_cmp);
+        }
+        into.sort_by(|a, b| a.0.total_cmp(&b.0));
+    };
+    let mut below_hold = t;
+    let mut above: Vec<(f64, f64)> = Vec::new();
+    let mut out = Vec::with_capacity(comp.layers.len());
+    for layer in &comp.layers {
+        let live = adjusts(comp, clocks, layer, t);
+        let own = |from: f64| -> Vec<(f64, f64)> {
+            let lt = clocks.local_time(layer, from);
+            live.then(|| stack_accumulation_mb(&layer.effects, layer.switches.fx, lt))
+                .flatten()
+                .map(|p| p.sample_offsets())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|off| (off, shutter_moment(comp, from, off)))
+                .collect()
         };
-        if layer.is_adjustment() {
-            out.push(above.clone());
-            merge(&mut above);
-        } else {
-            let mut mine = above.clone();
-            merge(&mut mine);
+        let held = |(off, at): (f64, f64)| (off, posterize_held(clocks, layer, at));
+        let now = posterize_held(clocks, layer, below_hold);
+        if !layer.is_adjustment() {
+            let mut mine = above.iter().copied().map(held).collect();
+            merge(&mut mine, own(now));
             out.push(mine);
+            continue;
+        }
+        out.push(above.clone());
+        if live {
+            above = above.into_iter().map(held).collect();
+            merge(&mut above, own(below_hold));
+            below_hold = now;
         }
     }
     out

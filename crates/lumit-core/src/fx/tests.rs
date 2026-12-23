@@ -263,6 +263,46 @@ fn posterize_held_time_snaps_to_the_grid() {
     assert_eq!(posterize_held_time(0.42, -5.0, 0.0), 0.42);
 }
 
+fn comp_of_layers(layers: Vec<crate::model::Layer>) -> crate::model::Composition {
+    crate::model::Composition {
+        graph: None,
+        master_volume_db: 0.0,
+        master_keys: None,
+        master_automation: Default::default(),
+        loudness_target: None,
+        lighting: Default::default(),
+        blending: Default::default(),
+        sound_mix: false,
+        groups: Vec::new(),
+        beat_grid: None,
+        id: uuid::Uuid::now_v7(),
+        name: "c".into(),
+        width: 64,
+        height: 64,
+        frame_rate: crate::time::FrameRate::new(30, 1).unwrap(),
+        duration: crate::time::Duration(crate::time::Rational::new(10, 1).unwrap()),
+        background: crate::model::LinearColour::BLACK,
+        work_area: None,
+        layers,
+        markers: Vec::new(),
+        motion_blur: Default::default(),
+        extra: serde_json::Map::new(),
+    }
+}
+
+fn held_times(layers: Vec<crate::model::Layer>, t: f64) -> Vec<f64> {
+    let comp = comp_of_layers(layers);
+    posterize_sample_times(&comp, &crate::group::retime::GroupClocks::new(&comp), t)
+}
+
+fn shutter_offsets(layers: Vec<crate::model::Layer>, t: f64) -> Vec<Vec<f64>> {
+    let comp = comp_of_layers(layers);
+    accumulation_shutter(&comp, &crate::group::retime::GroupClocks::new(&comp), t)
+        .into_iter()
+        .map(|moments| moments.into_iter().map(|(off, _)| off).collect())
+        .collect()
+}
+
 #[test]
 fn posterize_sample_times_snap_covered_layers_to_the_grid() {
     use crate::model::{LayerKind, Switches, TransformGroup};
@@ -325,7 +365,7 @@ fn posterize_sample_times_snap_covered_layers_to_the_grid() {
         footage(vec![]),
         footage(vec![]),
     ];
-    let st = posterize_sample_times(&layers, 0.37);
+    let st = held_times(layers, 0.37);
     // Every layer below the adjustment snaps to the 10 fps grid. The adjustment's
     // own sample time snaps too, but that is unused (it has no source to decode).
     assert!((st[0] - 0.3).abs() < 1e-9);
@@ -336,15 +376,24 @@ fn posterize_sample_times_snap_covered_layers_to_the_grid() {
     assert!((st[2] - 0.3).abs() < 1e-9);
 
     let on_footage = vec![footage(vec![post.clone()]), footage(vec![])];
-    let stf = posterize_sample_times(&on_footage, 0.37);
+    let stf = held_times(on_footage, 0.37);
     assert!((stf[0] - 0.3).abs() < 1e-9, "the posterised footage snaps");
     assert!(
         (stf[1] - 0.37).abs() < 1e-9,
         "a layer below a plain-layer Posterize stays live"
     );
 
-    let st = posterize_sample_times(&[footage(vec![]), footage(vec![])], 0.37);
+    let st = held_times(vec![footage(vec![]), footage(vec![])], 0.37);
     assert!(st.iter().all(|&s| (s - 0.37).abs() < 1e-9));
+
+    let mut hidden = layer(LayerKind::Adjustment, vec![post.clone()]);
+    hidden.switches.visible = false;
+    let mut early = layer(LayerKind::Adjustment, vec![post]);
+    early.out_point = secs(1, 4);
+    for off in [hidden, early] {
+        let st = held_times(vec![off, footage(vec![])], 0.37);
+        assert!((st[1] - 0.37).abs() < 1e-9);
+    }
 }
 
 #[test]
@@ -418,7 +467,7 @@ fn accumulation_shutter_offsets_cover_the_layers_beneath() {
         footage(),
         footage(),
     ];
-    let got = accumulation_shutter_offsets(&layers, 0.5);
+    let got = shutter_offsets(layers, 0.5);
     assert!(got[0].is_empty(), "a layer above is not covered");
     assert!(got[1].is_empty(), "the adjustment does not cover itself");
     assert_eq!(got[2], offsets_of(4.0));
@@ -430,7 +479,7 @@ fn accumulation_shutter_offsets_cover_the_layers_beneath() {
         layer(LayerKind::Adjustment, vec![mb(2.0)]),
         footage(),
     ];
-    let got = accumulation_shutter_offsets(&layers, 0.5);
+    let got = shutter_offsets(layers, 0.5);
     assert_eq!(got[1], offsets_of(4.0));
     let mut union = offsets_of(4.0);
     union.extend(offsets_of(2.0));
@@ -449,11 +498,11 @@ fn accumulation_shutter_offsets_cover_the_layers_beneath() {
     let mut bypassed = layer(LayerKind::Adjustment, vec![mb(4.0)]);
     bypassed.switches.fx = false;
     for off in [hidden, early, bypassed] {
-        let got = accumulation_shutter_offsets(&[off, footage()], 0.5);
+        let got = shutter_offsets(vec![off, footage()], 0.5);
         assert!(got[1].is_empty());
     }
-    let got = accumulation_shutter_offsets(
-        &[
+    let got = shutter_offsets(
+        vec![
             layer(
                 LayerKind::Solid {
                     def: uuid::Uuid::now_v7(),
