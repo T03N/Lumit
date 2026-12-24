@@ -9,6 +9,7 @@ mod light_leak;
 mod lost_card;
 mod luma_fade;
 mod models;
+mod opening_together;
 mod phys_air;
 mod phys_common;
 mod phys_draw;

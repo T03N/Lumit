@@ -122,7 +122,8 @@ impl HeadlessRenderer {
         for job in jobs {
             *asked.entry(job.layer).or_default() += 1;
         }
-        let held = lumit_core::fx::temporal::posterize_sample_times(&comp.layers, t);
+        let clocks = lumit_core::group::retime::GroupClocks::new(comp);
+        let held = lumit_core::fx::temporal::posterize_sample_times(comp, &clocks, t);
         let layers: HashMap<Uuid, &Layer> = comp
             .layers
             .iter()
